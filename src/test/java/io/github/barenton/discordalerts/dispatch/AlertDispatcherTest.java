@@ -1,0 +1,362 @@
+package io.github.barenton.discordalerts.dispatch;
+
+import io.github.barenton.discordalerts.DiscordAlertsRuntimeState;
+import io.github.barenton.discordalerts.api.Alert;
+import io.github.barenton.discordalerts.config.DiscordAlertsConfig;
+import io.github.barenton.discordalerts.config.RouteConfig;
+import io.github.barenton.discordalerts.config.WebhookConfig;
+import io.github.barenton.discordalerts.format.DiscordEmbedFormatter;
+import java.io.IOException;
+import java.net.CookieHandler;
+import java.net.ProxySelector;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.time.Duration;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class AlertDispatcherTest {
+    @Test
+    void queueOverflowIncrementsDroppedCountWithoutBlocking() {
+        AlertDispatcher dispatcher = new AlertDispatcher(
+            LoggerFactory.getLogger("discord-alerts-test"),
+            new AtomicReference<>(runtimeState(1, new NoOpHttpClient(204))),
+            new RouteResolver(),
+            new DiscordEmbedFormatter(),
+            new WebhookHttpClient(delayMs -> { })
+        );
+
+        dispatcher.send(Alert.builder("alias.created").message("first").build());
+        dispatcher.send(Alert.builder("alias.created").message("second").build());
+
+        assertEquals(1, dispatcher.queueDepth());
+        assertEquals(1L, dispatcher.droppedCount());
+    }
+
+    @Test
+    void shutdownStopsAcceptingNewAlertsAndFlushesPendingQueue() {
+        NoOpHttpClient httpClient = new NoOpHttpClient(204);
+        AlertDispatcher dispatcher = new AlertDispatcher(
+            LoggerFactory.getLogger("discord-alerts-test"),
+            new AtomicReference<>(runtimeState(8, httpClient)),
+            new RouteResolver(),
+            new DiscordEmbedFormatter(),
+            new WebhookHttpClient(delayMs -> { })
+        );
+
+        dispatcher.start();
+        dispatcher.send(Alert.builder("alias.created").message("first").build());
+        dispatcher.shutdown(1_500L);
+        dispatcher.send(Alert.builder("alias.created").message("second").build());
+
+        assertFalse(dispatcher.acceptingAlerts());
+        assertEquals(0, dispatcher.queueDepth());
+        assertEquals(1, httpClient.requests());
+    }
+
+    @Test
+    void shutdownInterruptsInFlightDeliveryWithoutHanging() throws InterruptedException {
+        BlockingHttpClient httpClient = new BlockingHttpClient();
+        AlertDispatcher dispatcher = new AlertDispatcher(
+            LoggerFactory.getLogger("discord-alerts-test"),
+            new AtomicReference<>(runtimeState(8, httpClient)),
+            new RouteResolver(),
+            new DiscordEmbedFormatter(),
+            new WebhookHttpClient(delayMs -> { })
+        );
+
+        dispatcher.start();
+        dispatcher.send(Alert.builder("alias.created").message("first").build());
+        assertTrue(httpClient.started().await(2, TimeUnit.SECONDS));
+
+        long startedAt = System.nanoTime();
+        dispatcher.shutdown(100L);
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+
+        assertFalse(dispatcher.acceptingAlerts());
+        assertTrue(httpClient.interrupted());
+        assertEquals(0, dispatcher.queueDepth());
+        assertTrue(elapsedMs < 1_000L);
+    }
+
+    private static DiscordAlertsRuntimeState runtimeState(int queueCapacity, HttpClient httpClient) {
+        DiscordAlertsConfig config = new DiscordAlertsConfig(
+            true,
+            "",
+            queueCapacity,
+            1,
+            5_000,
+            10_000,
+            3_000,
+            new RouteConfig("main", null, null, 3447003, "discord-alerts", false, null, null),
+            Map.of("main", new WebhookConfig("https://example.com/webhook", null, null)),
+            Map.of()
+        );
+        return new DiscordAlertsRuntimeState(config, httpClient);
+    }
+
+    private static final class NoOpHttpClient extends HttpClient {
+        private final int statusCode;
+        private final AtomicInteger requests = new AtomicInteger();
+
+        private NoOpHttpClient(int statusCode) {
+            this.statusCode = statusCode;
+        }
+
+        int requests() {
+            return requests.get();
+        }
+
+        @Override
+        public Optional<CookieHandler> cookieHandler() {
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<Duration> connectTimeout() {
+            return Optional.empty();
+        }
+
+        @Override
+        public Redirect followRedirects() {
+            return Redirect.NEVER;
+        }
+
+        @Override
+        public Optional<ProxySelector> proxy() {
+            return Optional.empty();
+        }
+
+        @Override
+        public SSLContext sslContext() {
+            try {
+                TrustManager[] trustManagers = new TrustManager[]{
+                    new X509TrustManager() {
+                        @Override
+                        public void checkClientTrusted(X509Certificate[] chain, String authType) {
+                        }
+
+                        @Override
+                        public void checkServerTrusted(X509Certificate[] chain, String authType) {
+                        }
+
+                        @Override
+                        public X509Certificate[] getAcceptedIssuers() {
+                            return new X509Certificate[0];
+                        }
+                    }
+                };
+                SSLContext context = SSLContext.getInstance("TLS");
+                context.init(null, trustManagers, new SecureRandom());
+                return context;
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
+            }
+        }
+
+        @Override
+        public SSLParameters sslParameters() {
+            return new SSLParameters();
+        }
+
+        @Override
+        public Optional<java.net.Authenticator> authenticator() {
+            return Optional.empty();
+        }
+
+        @Override
+        public HttpClient.Version version() {
+            return HttpClient.Version.HTTP_1_1;
+        }
+
+        @Override
+        public Optional<Executor> executor() {
+            return Optional.empty();
+        }
+
+        @Override
+        public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) throws IOException {
+            requests.incrementAndGet();
+            return new TestHttpResponse<>(request, statusCode, null);
+        }
+
+        @Override
+        public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public <T> CompletableFuture<HttpResponse<T>> sendAsync(
+            HttpRequest request,
+            HttpResponse.BodyHandler<T> responseBodyHandler,
+            HttpResponse.PushPromiseHandler<T> pushPromiseHandler
+        ) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private static final class BlockingHttpClient extends HttpClient {
+        private final CountDownLatch started = new CountDownLatch(1);
+        private final AtomicBoolean interrupted = new AtomicBoolean();
+
+        CountDownLatch started() {
+            return started;
+        }
+
+        boolean interrupted() {
+            return interrupted.get();
+        }
+
+        @Override
+        public Optional<CookieHandler> cookieHandler() {
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<Duration> connectTimeout() {
+            return Optional.empty();
+        }
+
+        @Override
+        public Redirect followRedirects() {
+            return Redirect.NEVER;
+        }
+
+        @Override
+        public Optional<ProxySelector> proxy() {
+            return Optional.empty();
+        }
+
+        @Override
+        public SSLContext sslContext() {
+            try {
+                TrustManager[] trustManagers = new TrustManager[]{
+                    new X509TrustManager() {
+                        @Override
+                        public void checkClientTrusted(X509Certificate[] chain, String authType) {
+                        }
+
+                        @Override
+                        public void checkServerTrusted(X509Certificate[] chain, String authType) {
+                        }
+
+                        @Override
+                        public X509Certificate[] getAcceptedIssuers() {
+                            return new X509Certificate[0];
+                        }
+                    }
+                };
+                SSLContext context = SSLContext.getInstance("TLS");
+                context.init(null, trustManagers, new SecureRandom());
+                return context;
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
+            }
+        }
+
+        @Override
+        public SSLParameters sslParameters() {
+            return new SSLParameters();
+        }
+
+        @Override
+        public Optional<java.net.Authenticator> authenticator() {
+            return Optional.empty();
+        }
+
+        @Override
+        public HttpClient.Version version() {
+            return HttpClient.Version.HTTP_1_1;
+        }
+
+        @Override
+        public Optional<Executor> executor() {
+            return Optional.empty();
+        }
+
+        @Override
+        public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) throws InterruptedException {
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();
+                throw new IllegalStateException("Unreachable.");
+            } catch (InterruptedException exception) {
+                interrupted.set(true);
+                throw exception;
+            }
+        }
+
+        @Override
+        public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> responseBodyHandler) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public <T> CompletableFuture<HttpResponse<T>> sendAsync(
+            HttpRequest request,
+            HttpResponse.BodyHandler<T> responseBodyHandler,
+            HttpResponse.PushPromiseHandler<T> pushPromiseHandler
+        ) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private record TestHttpResponse<T>(HttpRequest request, int statusCode, T body) implements HttpResponse<T> {
+        @Override
+        public HttpRequest request() {
+            return request;
+        }
+
+        @Override
+        public Optional<HttpResponse<T>> previousResponse() {
+            return Optional.empty();
+        }
+
+        @Override
+        public HttpHeaders headers() {
+            return HttpHeaders.of(Map.of(), (a, b) -> true);
+        }
+
+        @Override
+        public T body() {
+            return body;
+        }
+
+        @Override
+        public Optional<javax.net.ssl.SSLSession> sslSession() {
+            return Optional.empty();
+        }
+
+        @Override
+        public URI uri() {
+            return request.uri();
+        }
+
+        @Override
+        public HttpClient.Version version() {
+            return HttpClient.Version.HTTP_1_1;
+        }
+    }
+}

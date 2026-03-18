@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "discord-alerts",
+  "version": "${version}",
+  "name": "Discord Alerts",
+  "description": "Centralized Discord alert API for Minecraft mods with namespace-based routing and minimal integration overhead.",
+  "authors": [],
+  "contact": {},
+  "license": "MIT",
+  "environment": "server",
+  "entrypoints": {
+    "main": [
+      "io.github.barenton.discordalerts.DiscordAlertsMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_version}"
+  }
+}
