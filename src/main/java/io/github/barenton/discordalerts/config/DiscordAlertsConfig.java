@@ -43,8 +43,19 @@ public record DiscordAlertsConfig(
         );
     }
 
-    public boolean isDeliverable() {
-        String defaultWebhook = defaults.webhook();
-        return enabled && defaultWebhook != null && webhooks.containsKey(defaultWebhook);
+    public boolean hasDeliveryTargets() {
+        if (!enabled) {
+            return false;
+        }
+
+        if (referencesKnownWebhook(defaults.webhook())) {
+            return true;
+        }
+
+        return routes.values().stream().anyMatch(route -> referencesKnownWebhook(route.webhook()));
+    }
+
+    private boolean referencesKnownWebhook(String webhookName) {
+        return webhookName != null && !webhookName.isBlank() && webhooks.containsKey(webhookName);
     }
 }

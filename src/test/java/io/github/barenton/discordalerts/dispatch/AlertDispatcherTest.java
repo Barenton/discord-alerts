@@ -77,6 +77,31 @@ class AlertDispatcherTest {
     }
 
     @Test
+    void unmatchedNamespacesWithoutAResolvedWebhookAreDroppedQuietly() throws InterruptedException {
+        NoOpHttpClient httpClient = new NoOpHttpClient(204);
+        AlertDispatcher dispatcher = new AlertDispatcher(
+            LoggerFactory.getLogger("discord-alerts-test"),
+            new AtomicReference<>(runtimeState(
+                8,
+                httpClient,
+                new RouteConfig(null, null, null, 3447003, "discord-alerts", false, null, null),
+                Map.of("alias.created", new RouteConfig("main", null, null, null, null, null, null, null))
+            )),
+            new RouteResolver(),
+            new DiscordEmbedFormatter(),
+            new WebhookHttpClient(delayMs -> { })
+        );
+
+        dispatcher.start();
+        dispatcher.send(Alert.builder("alias.deleted").message("first").build());
+        dispatcher.shutdown(1_500L);
+
+        assertEquals(0, dispatcher.queueDepth());
+        assertEquals(0, httpClient.requests());
+        assertEquals("none", dispatcher.lastDeliveryError());
+    }
+
+    @Test
     void shutdownInterruptsInFlightDeliveryWithoutHanging() throws InterruptedException {
         BlockingHttpClient httpClient = new BlockingHttpClient();
         AlertDispatcher dispatcher = new AlertDispatcher(
@@ -102,6 +127,20 @@ class AlertDispatcherTest {
     }
 
     private static DiscordAlertsRuntimeState runtimeState(int queueCapacity, HttpClient httpClient) {
+        return runtimeState(
+            queueCapacity,
+            httpClient,
+            new RouteConfig("main", null, null, 3447003, "discord-alerts", false, null, null),
+            Map.of()
+        );
+    }
+
+    private static DiscordAlertsRuntimeState runtimeState(
+        int queueCapacity,
+        HttpClient httpClient,
+        RouteConfig defaults,
+        Map<String, RouteConfig> routes
+    ) {
         DiscordAlertsConfig config = new DiscordAlertsConfig(
             true,
             "",
@@ -110,9 +149,9 @@ class AlertDispatcherTest {
             5_000,
             10_000,
             3_000,
-            new RouteConfig("main", null, null, 3447003, "discord-alerts", false, null, null),
+            defaults,
             Map.of("main", new WebhookConfig("https://example.com/webhook", null, null)),
-            Map.of()
+            routes
         );
         return new DiscordAlertsRuntimeState(config, httpClient);
     }

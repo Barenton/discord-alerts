@@ -25,7 +25,6 @@ class DiscordAlertsRuntimeTest {
             enabled = true
 
             [defaults]
-            webhook = "main"
             footer = "discord-alerts"
             allowed_mentions = false
 
@@ -33,6 +32,7 @@ class DiscordAlertsRuntimeTest {
             url = "https://example.com/webhook"
 
             [routes."alias"]
+            webhook = "main"
             color = 3447003
             """);
 

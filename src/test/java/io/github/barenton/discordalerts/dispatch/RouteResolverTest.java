@@ -7,6 +7,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class RouteResolverTest {
     private final RouteResolver routeResolver = new RouteResolver();
@@ -58,6 +59,28 @@ class RouteResolverTest {
 
         assertEquals(RouteResolution.DEFAULT_MATCH, resolution.matchedNamespace());
         assertEquals("main", resolution.webhookName());
+        assertEquals("Default Title", resolution.route().title());
+    }
+
+    @Test
+    void unmatchedNamespacesDoNotResolveAWebhookWhenDefaultsOnlyProvidePresentation() {
+        DiscordAlertsConfig config = new DiscordAlertsConfig(
+            true,
+            "",
+            1000,
+            1,
+            5000,
+            10000,
+            3000,
+            new RouteConfig(null, null, null, 111, "footer", false, null, "Default Title"),
+            Map.of("main", new WebhookConfig("https://example.com/main", null, null)),
+            Map.of("xfer.transfer.completed", new RouteConfig("main", null, null, 222, null, null, null, null))
+        );
+
+        RouteResolution resolution = routeResolver.resolve(config, "xfer.transfer.started");
+
+        assertEquals(RouteResolution.DEFAULT_MATCH, resolution.matchedNamespace());
+        assertNull(resolution.webhookName());
         assertEquals("Default Title", resolution.route().title());
     }
 }

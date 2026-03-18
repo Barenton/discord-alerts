@@ -37,8 +37,15 @@ public final class RouteResolver {
     }
 
     private RouteResolution buildResolution(DiscordAlertsConfig config, String matchedNamespace, RouteConfig override) {
-        String webhookName = override.webhook();
+        String webhookName = normalizeWebhookName(override.webhook());
         WebhookConfig webhook = webhookName == null ? null : config.webhooks().get(webhookName);
         return new RouteResolution(matchedNamespace, webhookName, override, webhook);
+    }
+
+    private String normalizeWebhookName(String webhookName) {
+        if (webhookName == null || webhookName.isBlank()) {
+            return null;
+        }
+        return webhookName;
     }
 }

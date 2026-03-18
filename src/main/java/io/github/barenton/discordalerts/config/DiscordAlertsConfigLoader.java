@@ -18,7 +18,7 @@ public final class DiscordAlertsConfigLoader {
 
     private static final String DEFAULT_CONFIG = """
         # Discord Alerts configuration
-        # Set enabled = true after adding at least one webhook and a default route.
+        # Set enabled = true after adding at least one webhook and any routes you want to deliver.
         enabled = false
         server_name = ""
         queue_capacity = 1000
@@ -142,9 +142,6 @@ public final class DiscordAlertsConfigLoader {
         if (enabled) {
             if (webhooks.isEmpty()) {
                 errors.add("At least one webhook must be configured when `enabled = true`.");
-            }
-            if (defaults.webhook() == null || defaults.webhook().isBlank()) {
-                errors.add("`defaults.webhook` is required when `enabled = true`.");
             }
         }
 

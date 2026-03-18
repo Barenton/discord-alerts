@@ -90,9 +90,9 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
             stateRef.set(new DiscordAlertsRuntimeState(newConfig, buildHttpClient(newConfig)));
             configError = null;
             logger.debug(
-                "Applied Discord Alerts config reload (enabled={}, deliverable={}, webhooks={}, routes={}).",
+                "Applied Discord Alerts config reload (enabled={}, deliveryTargets={}, webhooks={}, routes={}).",
                 newConfig.enabled(),
-                newConfig.isDeliverable(),
+                newConfig.hasDeliveryTargets(),
                 newConfig.webhooks().size(),
                 newConfig.routes().size()
             );
@@ -102,7 +102,10 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
                 List.of(
                     "Loaded " + newConfig.webhooks().size() + " webhooks.",
                     "Loaded " + newConfig.routes().size() + " routes.",
-                    "Sending is " + (newConfig.enabled() ? "enabled." : "disabled.")
+                    "Sending is " + (newConfig.enabled() ? "enabled." : "disabled."),
+                    newConfig.hasDeliveryTargets()
+                        ? "At least one delivery route is configured."
+                        : "No delivery routes are configured; alerts without a resolved webhook will be ignored."
                 )
             );
         } catch (ConfigValidationException exception) {
@@ -123,7 +126,7 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
     public DiscordAlertsStatus status() {
         DiscordAlertsConfig config = stateRef.get().config();
         return new DiscordAlertsStatus(
-            config.enabled() && config.isDeliverable(),
+            config.hasDeliveryTargets(),
             dispatcher.acceptingAlerts(),
             config.webhooks().size(),
             config.routes().size(),

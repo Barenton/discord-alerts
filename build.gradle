@@ -3,7 +3,7 @@ plugins {
     id 'maven-publish'
 }
 
-version = project.mod_version
+version = "${project.mod_version}+mc${project.minecraft_version}"
 group = project.maven_group
 def archivesBaseName = project.archives_base_name
 def modMetadata = [
@@ -22,14 +22,21 @@ repositories {
 }
 
 dependencies {
+    def tomljVersion = "1.1.1"
+    def antlrRuntimeVersion = "4.11.1"
+
     // To change the versions see the gradle.properties file
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
-    implementation "org.tomlj:tomlj:1.1.1"
-    include "org.tomlj:tomlj:1.1.1"
+    implementation "org.tomlj:tomlj:${tomljVersion}"
+    include "org.tomlj:tomlj:${tomljVersion}"
+
+    // Loom does not automatically nest tomlj's transitive runtime jar into the mod jar.
+    implementation "org.antlr:antlr4-runtime:${antlrRuntimeVersion}"
+    include "org.antlr:antlr4-runtime:${antlrRuntimeVersion}"
 
     testImplementation platform("org.junit:junit-bom:5.12.2")
     testImplementation "org.junit.jupiter:junit-jupiter"

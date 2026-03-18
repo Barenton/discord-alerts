@@ -66,7 +66,7 @@ public final class AlertDispatcher {
         Objects.requireNonNull(alert, "alert");
 
         DiscordAlertsConfig config = stateRef.get().config();
-        if (!accepting.get() || !config.enabled() || !config.isDeliverable()) {
+        if (!accepting.get() || !config.hasDeliveryTargets()) {
             return;
         }
 
@@ -90,7 +90,7 @@ public final class AlertDispatcher {
 
     public boolean isEnabled() {
         DiscordAlertsConfig config = stateRef.get().config();
-        return accepting.get() && config.enabled() && config.isDeliverable();
+        return accepting.get() && config.hasDeliveryTargets();
     }
 
     public boolean acceptingAlerts() {
@@ -171,13 +171,12 @@ public final class AlertDispatcher {
     private void processAlert(Alert alert) {
         DiscordAlertsRuntimeState state = stateRef.get();
         DiscordAlertsConfig config = state.config();
-        if (!config.enabled() || !config.isDeliverable()) {
+        if (!config.hasDeliveryTargets()) {
             return;
         }
 
         RouteResolution resolution = routeResolver.resolve(config, alert.namespace());
         if (resolution.webhook() == null) {
-            lastDeliveryError.set("No webhook configured for route `" + resolution.matchedNamespace() + "`.");
             return;
         }
 
