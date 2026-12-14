@@ -1,5 +1,6 @@
 package io.github.barenton.discordalerts.api;
 
+/** Fallback embed color when neither the alert nor its route supplies a color. */
 public enum AlertSeverity {
     TRACE(0x95A5A6),
     INFO(0x3498DB),

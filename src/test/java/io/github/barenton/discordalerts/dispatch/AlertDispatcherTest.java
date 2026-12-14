@@ -2,6 +2,7 @@ package io.github.barenton.discordalerts.dispatch;
 
 import io.github.barenton.discordalerts.DiscordAlertsRuntimeState;
 import io.github.barenton.discordalerts.api.Alert;
+import io.github.barenton.discordalerts.api.AlertSubmissionResult;
 import io.github.barenton.discordalerts.config.DiscordAlertsConfig;
 import io.github.barenton.discordalerts.config.RouteConfig;
 import io.github.barenton.discordalerts.config.WebhookConfig;
@@ -45,7 +46,7 @@ class AlertDispatcherTest {
             new AtomicReference<>(runtimeState(1, new NoOpHttpClient(204))),
             new RouteResolver(),
             new DiscordEmbedFormatter(),
-            new WebhookHttpClient(delayMs -> { })
+            new WebhookHttpClient()
         );
 
         dispatcher.send(Alert.builder("alias.created").message("first").build());
@@ -63,7 +64,7 @@ class AlertDispatcherTest {
             new AtomicReference<>(runtimeState(8, httpClient)),
             new RouteResolver(),
             new DiscordEmbedFormatter(),
-            new WebhookHttpClient(delayMs -> { })
+            new WebhookHttpClient()
         );
 
         dispatcher.start();
@@ -89,11 +90,11 @@ class AlertDispatcherTest {
             )),
             new RouteResolver(),
             new DiscordEmbedFormatter(),
-            new WebhookHttpClient(delayMs -> { })
+            new WebhookHttpClient()
         );
 
         dispatcher.start();
-        dispatcher.send(Alert.builder("alias.deleted").message("first").build());
+        assertEquals(AlertSubmissionResult.NO_ROUTE, dispatcher.trySend(Alert.builder("alias.deleted").build()));
         dispatcher.shutdown(1_500L);
 
         assertEquals(0, dispatcher.queueDepth());
@@ -109,7 +110,7 @@ class AlertDispatcherTest {
             new AtomicReference<>(runtimeState(8, httpClient)),
             new RouteResolver(),
             new DiscordEmbedFormatter(),
-            new WebhookHttpClient(delayMs -> { })
+            new WebhookHttpClient()
         );
 
         dispatcher.start();
@@ -124,6 +125,44 @@ class AlertDispatcherTest {
         assertTrue(httpClient.interrupted());
         assertEquals(0, dispatcher.queueDepth());
         assertTrue(elapsedMs < 1_000L);
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(5)
+    void zeroTimeoutCancelsDeliveryAndDiscardsBacklog() throws InterruptedException {
+        BlockingHttpClient http = new BlockingHttpClient();
+        AlertDispatcher dispatcher = new AlertDispatcher(
+            LoggerFactory.getLogger("discord-alerts-test"), new AtomicReference<>(runtimeState(2, http)),
+            new RouteResolver(), new DiscordEmbedFormatter(), new WebhookHttpClient()
+        );
+        Alert alert = Alert.builder("alias.created").build();
+        dispatcher.start();
+        dispatcher.send(alert);
+        assertTrue(http.started().await(2, TimeUnit.SECONDS));
+        assertEquals(AlertSubmissionResult.ACCEPTED, dispatcher.trySend(alert));
+        assertEquals(AlertSubmissionResult.QUEUE_FULL, dispatcher.trySend(alert));
+        dispatcher.shutdown(0);
+        assertTrue(http.interrupted());
+        assertEquals(0, dispatcher.queueDepth());
+        assertEquals(2L, dispatcher.droppedCount());
+        assertEquals(AlertSubmissionResult.SHUTTING_DOWN, dispatcher.trySend(alert));
+    }
+
+    @Test
+    void concurrentProducersCannotExceedCapacity() {
+        AlertDispatcher dispatcher = new AlertDispatcher(
+            LoggerFactory.getLogger("discord-alerts-test"), new AtomicReference<>(runtimeState(8, new NoOpHttpClient(204))),
+            new RouteResolver(), new DiscordEmbedFormatter(), new WebhookHttpClient()
+        );
+        Alert alert = Alert.builder("alias.created").build();
+        long accepted = java.util.stream.IntStream.range(0, 256).parallel()
+            .filter(i -> dispatcher.trySend(alert) == AlertSubmissionResult.ACCEPTED)
+            .count();
+        assertEquals(8, accepted);
+        assertEquals(8, dispatcher.queueDepth());
+        assertEquals(248, dispatcher.droppedCount());
+        dispatcher.shutdown(0);
+        assertEquals(256, dispatcher.droppedCount());
     }
 
     private static DiscordAlertsRuntimeState runtimeState(int queueCapacity, HttpClient httpClient) {
@@ -153,7 +192,7 @@ class AlertDispatcherTest {
             Map.of("main", new WebhookConfig("https://example.com/webhook", null, null)),
             routes
         );
-        return new DiscordAlertsRuntimeState(config, httpClient);
+        return new DiscordAlertsRuntimeState(config, config.hasDeliveryTargets(), () -> httpClient);
     }
 
     private static final class NoOpHttpClient extends HttpClient {

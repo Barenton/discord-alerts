@@ -9,4 +9,9 @@ public record WebhookConfig(String url, String username, String avatarUrl) {
             throw new IllegalArgumentException("Webhook URL cannot be blank.");
         }
     }
+
+    @Override
+    public String toString() {
+        return "WebhookConfig[redacted]";
+    }
 }

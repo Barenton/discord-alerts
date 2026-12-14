@@ -1,0 +1,71 @@
+public final class io.github.barenton.discordalerts.api.Alert extends java.lang.Record {
+  public io.github.barenton.discordalerts.api.Alert(java.lang.String, java.lang.String, java.lang.String, io.github.barenton.discordalerts.api.AlertSeverity, java.lang.String, java.lang.String, java.util.List<io.github.barenton.discordalerts.api.AlertField>, java.lang.String, java.time.Instant, java.lang.Integer);
+  public static io.github.barenton.discordalerts.api.AlertBuilder builder(java.lang.String);
+  public final java.lang.String toString();
+  public final int hashCode();
+  public final boolean equals(java.lang.Object);
+  public java.lang.String namespace();
+  public java.lang.String title();
+  public java.lang.String message();
+  public io.github.barenton.discordalerts.api.AlertSeverity severity();
+  public java.lang.String actor();
+  public java.lang.String subject();
+  public java.util.List<io.github.barenton.discordalerts.api.AlertField> fields();
+  public java.lang.String footer();
+  public java.time.Instant timestamp();
+  public java.lang.Integer colorOverride();
+}
+public final class io.github.barenton.discordalerts.api.AlertBuilder {
+  public io.github.barenton.discordalerts.api.AlertBuilder title(java.lang.String);
+  public io.github.barenton.discordalerts.api.AlertBuilder message(java.lang.String);
+  public io.github.barenton.discordalerts.api.AlertBuilder severity(io.github.barenton.discordalerts.api.AlertSeverity);
+  public io.github.barenton.discordalerts.api.AlertBuilder actor(java.lang.String);
+  public io.github.barenton.discordalerts.api.AlertBuilder subject(java.lang.String);
+  public io.github.barenton.discordalerts.api.AlertBuilder footer(java.lang.String);
+  public io.github.barenton.discordalerts.api.AlertBuilder timestamp(java.time.Instant);
+  public io.github.barenton.discordalerts.api.AlertBuilder colorOverride(java.lang.Integer);
+  public io.github.barenton.discordalerts.api.AlertBuilder field(java.lang.String, java.lang.String);
+  public io.github.barenton.discordalerts.api.AlertBuilder fields(java.util.List<io.github.barenton.discordalerts.api.AlertField>);
+  public io.github.barenton.discordalerts.api.Alert build();
+}
+public final class io.github.barenton.discordalerts.api.AlertField extends java.lang.Record {
+  public io.github.barenton.discordalerts.api.AlertField(java.lang.String, java.lang.String);
+  public final java.lang.String toString();
+  public final int hashCode();
+  public final boolean equals(java.lang.Object);
+  public java.lang.String name();
+  public java.lang.String value();
+}
+public final class io.github.barenton.discordalerts.api.AlertSeverity extends java.lang.Enum<io.github.barenton.discordalerts.api.AlertSeverity> {
+  public static final io.github.barenton.discordalerts.api.AlertSeverity TRACE;
+  public static final io.github.barenton.discordalerts.api.AlertSeverity INFO;
+  public static final io.github.barenton.discordalerts.api.AlertSeverity WARN;
+  public static final io.github.barenton.discordalerts.api.AlertSeverity ERROR;
+  public static io.github.barenton.discordalerts.api.AlertSeverity[] values();
+  public static io.github.barenton.discordalerts.api.AlertSeverity valueOf(java.lang.String);
+  public int defaultColor();
+}
+public final class io.github.barenton.discordalerts.api.AlertSource {
+  public void send(io.github.barenton.discordalerts.api.Alert);
+  public io.github.barenton.discordalerts.api.AlertSubmissionResult trySend(io.github.barenton.discordalerts.api.Alert);
+}
+public final class io.github.barenton.discordalerts.api.AlertSubmissionResult extends java.lang.Enum<io.github.barenton.discordalerts.api.AlertSubmissionResult> {
+  public static final io.github.barenton.discordalerts.api.AlertSubmissionResult ACCEPTED;
+  public static final io.github.barenton.discordalerts.api.AlertSubmissionResult DISABLED;
+  public static final io.github.barenton.discordalerts.api.AlertSubmissionResult NO_ROUTE;
+  public static final io.github.barenton.discordalerts.api.AlertSubmissionResult QUEUE_FULL;
+  public static final io.github.barenton.discordalerts.api.AlertSubmissionResult SHUTTING_DOWN;
+  public static final io.github.barenton.discordalerts.api.AlertSubmissionResult UNCONFIRMED;
+  public static io.github.barenton.discordalerts.api.AlertSubmissionResult[] values();
+  public static io.github.barenton.discordalerts.api.AlertSubmissionResult valueOf(java.lang.String);
+}
+public final class io.github.barenton.discordalerts.api.DiscordAlerts {
+  public static io.github.barenton.discordalerts.api.AlertSource source(java.lang.String);
+  public static io.github.barenton.discordalerts.api.DiscordAlertsService get();
+  public static void install(io.github.barenton.discordalerts.api.DiscordAlertsService);
+}
+public interface io.github.barenton.discordalerts.api.DiscordAlertsService {
+  public abstract void send(io.github.barenton.discordalerts.api.Alert);
+  public default io.github.barenton.discordalerts.api.AlertSubmissionResult trySend(io.github.barenton.discordalerts.api.Alert);
+  public abstract boolean isEnabled();
+}

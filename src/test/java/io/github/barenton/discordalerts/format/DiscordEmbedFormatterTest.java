@@ -16,6 +16,15 @@ class DiscordEmbedFormatterTest {
     private final DiscordEmbedFormatter formatter = new DiscordEmbedFormatter();
 
     @Test
+    void truncatedTitleDoesNotSplitEmoji() {
+        var config = DiscordAlertsConfig.disabled();
+        var route = new RouteResolution(RouteResolution.DEFAULT_MATCH, null, config.defaults(), null);
+        String prefix = "a".repeat(252);
+        var alert = Alert.builder("alias.created").title(prefix + "😀test").build();
+        assertEquals(prefix + "...", formatter.format(alert, route, config).embeds().getFirst().title());
+    }
+
+    @Test
     void formatterUsesRouteDefaultsAndSanitizesMentions() {
         DiscordAlertsConfig config = new DiscordAlertsConfig(
             true,

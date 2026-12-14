@@ -3,6 +3,7 @@ package io.github.barenton.discordalerts;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.barenton.discordalerts.api.Alert;
+import io.github.barenton.discordalerts.api.AlertSubmissionResult;
 import io.github.barenton.discordalerts.config.DiscordAlertsConfigLoader;
 import io.github.barenton.discordalerts.dispatch.RouteResolver;
 import io.github.barenton.discordalerts.dispatch.WebhookHttpClient;
@@ -16,7 +17,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,6 +31,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DiscordAlertsSmokeTest {
@@ -36,6 +40,85 @@ class DiscordAlertsSmokeTest {
 
     @TempDir
     Path tempDir;
+
+    @Test
+    void rateLimitedDestinationKeepsOrderWhileAnotherMakesProgress() throws Exception {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        try (
+            var slow = new LocalWebhookServer((exchange, number) -> {
+                requests.add(readBody(exchange).contains("first") ? "first" : "second");
+                if (number == 1) {
+                    sendResponse(exchange, 429, "", Map.of("Retry-After", "0.5"));
+                } else {
+                    sendResponse(exchange, 204, "", Map.of());
+                }
+            });
+            var healthy = new LocalWebhookServer((exchange, number) -> {
+                requests.add("independent");
+                sendResponse(exchange, 204, "", Map.of());
+            })
+        ) {
+            Path path = writeConfig(slow.url(), 3, 500, 1000, 2000);
+            Files.writeString(path, Files.readString(path) + """
+                [webhooks.healthy]
+                url = "%s"
+                [routes.independent]
+                webhook = "healthy"
+                """.formatted(healthy.url()));
+            var runtime = createRuntime(path);
+            runtime.initialize();
+            try {
+                runtime.send(testAlert("first"));
+                runtime.send(testAlert("second"));
+                runtime.send(Alert.builder("independent").build());
+                awaitTrue(Duration.ofSeconds(4), () -> runtime.status().queueDepth() == 0, "both destinations");
+                assertEquals(List.of("first", "independent", "first", "second"), requests);
+                var metrics = runtime.status().metrics();
+                assertEquals(3, metrics.delivered());
+                assertEquals(1, metrics.retries());
+                assertEquals(0, metrics.failed());
+                assertTrue(metrics.lastSuccess() != null);
+            } finally {
+                runtime.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void excessiveRateLimitPreventsFurtherPostsAndCountsTerminalFailures() throws Exception {
+        try (var server = new LocalWebhookServer((exchange, number) ->
+            sendResponse(exchange, 429, "", Map.of("Retry-After", "86400")))) {
+            var runtime = createRuntime(writeConfig(server.url(), 2, 500, 1000, 1000));
+            runtime.initialize();
+            try {
+                runtime.send(testAlert("first"));
+                runtime.send(testAlert("second"));
+                awaitTrue(DEFAULT_AWAIT_TIMEOUT, () -> runtime.status().queueDepth() == 0, "cooldown rejection");
+                assertEquals(1, server.requestCount());
+                assertEquals(2, runtime.status().metrics().failed());
+                assertEquals(0, runtime.status().metrics().retries());
+            } finally {
+                runtime.shutdown();
+            }
+        }
+    }
+
+    @Test
+    void validationDoesNotCreateOrApplyConfiguration() throws IOException {
+        Path path = tempDir.resolve("alerts.toml");
+        var runtime = createRuntime(path);
+        assertFalse(runtime.validate().success());
+        assertFalse(Files.exists(path));
+        Files.writeString(path, "enabled = false");
+        assertTrue(runtime.reload().success());
+        var status = runtime.status();
+        writeConfig(path, "https://example.com/hook", 8, 500, 1000, 1000);
+        assertTrue(runtime.validate().success());
+        assertEquals(status, runtime.status());
+        Files.writeString(path, "enabled = 1");
+        assertFalse(runtime.validate().success());
+        assertEquals(status, runtime.status());
+    }
 
     @Test
     void deliversAlertToLiveWebhook() throws Exception {
@@ -53,7 +136,7 @@ class DiscordAlertsSmokeTest {
                 runtime.send(testAlert("live-success"));
 
                 awaitTrue(DEFAULT_AWAIT_TIMEOUT, () -> server.requestCount() == 1, "the live webhook request to be delivered");
-                awaitTrue(DEFAULT_AWAIT_TIMEOUT, () -> "none".equals(runtime.status().lastDeliveryError()), "delivery to finish cleanly");
+                awaitTrue(DEFAULT_AWAIT_TIMEOUT, () -> runtime.status().queueDepth() == 0 && "none".equals(runtime.status().lastDeliveryError()), "delivery to finish cleanly");
 
                 DiscordAlertsStatus status = runtime.status();
                 assertEquals(0, status.queueDepth());
@@ -73,14 +156,11 @@ class DiscordAlertsSmokeTest {
         DiscordAlertsRuntime runtime = createRuntime(writeConfig("https://exa mple.com/webhook", 8, 500, 1_000, 1_000));
         try {
             runtime.initialize();
-            runtime.send(testAlert("invalid-url"));
-
-            awaitTrue(DEFAULT_AWAIT_TIMEOUT, () -> runtime.status().lastDeliveryError().contains("Invalid webhook URL"), "the invalid webhook error");
-
+            assertEquals(AlertSubmissionResult.DISABLED, runtime.trySend(testAlert("invalid-url")));
             DiscordAlertsStatus status = runtime.status();
-            assertTrue(status.acceptingAlerts());
-            assertTrue(status.configHealthy());
-            assertEquals("degraded", status.runtimeHealth());
+            assertEquals("config-error", status.runtimeHealth());
+            assertTrue(status.configError().contains("webhooks.main.url"));
+            assertFalse(status.configError().contains("exa mple"));
         } finally {
             runtime.shutdown();
         }
@@ -128,7 +208,7 @@ class DiscordAlertsSmokeTest {
                 runtime.send(testAlert("rate-limited"));
 
                 awaitTrue(Duration.ofSeconds(3), () -> server.requestCount() == 2, "the rate-limited retry sequence");
-                awaitTrue(DEFAULT_AWAIT_TIMEOUT, () -> "none".equals(runtime.status().lastDeliveryError()), "delivery to recover after rate limiting");
+                awaitTrue(DEFAULT_AWAIT_TIMEOUT, () -> runtime.status().queueDepth() == 0 && "none".equals(runtime.status().lastDeliveryError()), "delivery to recover after rate limiting");
 
                 DiscordAlertsStatus status = runtime.status();
                 assertEquals("healthy", status.runtimeHealth());
@@ -201,6 +281,7 @@ class DiscordAlertsSmokeTest {
                 runtime.send(testAlert("reload-first"));
                 assertTrue(firstRequestStarted.await(2, TimeUnit.SECONDS));
 
+                assertEquals(AlertSubmissionResult.ACCEPTED, runtime.trySend(testAlert("queued-before-reload")));
                 writeConfig(configPath, secondServer.url(), 8, 500, 1_000, 1_000);
                 assertTrue(runtime.reload().success());
 
@@ -209,14 +290,14 @@ class DiscordAlertsSmokeTest {
 
                 awaitTrue(
                     Duration.ofSeconds(4),
-                    () -> firstServer.requestCount() == 1 && secondServer.requestCount() == 1,
+                    () -> firstServer.requestCount() == 2 && secondServer.requestCount() == 1 && runtime.status().queueDepth() == 0,
                     "both pre-reload and post-reload requests to complete"
                 );
 
                 DiscordAlertsStatus status = runtime.status();
                 assertEquals("none", status.lastDeliveryError());
                 assertTrue(status.configHealthy());
-                assertTrue(firstRequestBody.get() != null && firstRequestBody.get().contains("reload-first"));
+                assertTrue(firstRequestBody.get() != null && firstRequestBody.get().contains("queued-before-reload"));
                 assertTrue(secondRequestBody.get() != null && secondRequestBody.get().contains("reload-second"));
             } finally {
                 releaseFirstRequest.countDown();

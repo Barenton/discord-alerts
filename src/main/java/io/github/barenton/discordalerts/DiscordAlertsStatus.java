@@ -1,6 +1,7 @@
 package io.github.barenton.discordalerts;
 
 import java.nio.file.Path;
+import java.time.Instant;
 
 public record DiscordAlertsStatus(
     boolean enabled,
@@ -10,10 +11,13 @@ public record DiscordAlertsStatus(
     int queueDepth,
     int queueCapacity,
     long droppedAlerts,
+    Metrics metrics,
     String lastDeliveryError,
     String configError,
     Path configPath
 ) {
+    public record Metrics(long delivered, long failed, long retries, Instant lastSuccess) {}
+
     public boolean healthy() {
         return configHealthy() && enabled && acceptingAlerts && "none".equals(lastDeliveryError);
     }

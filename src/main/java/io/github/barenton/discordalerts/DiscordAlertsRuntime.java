@@ -1,6 +1,7 @@
 package io.github.barenton.discordalerts;
 
 import io.github.barenton.discordalerts.api.Alert;
+import io.github.barenton.discordalerts.api.AlertSubmissionResult;
 import io.github.barenton.discordalerts.api.DiscordAlertsService;
 import io.github.barenton.discordalerts.config.ConfigValidationException;
 import io.github.barenton.discordalerts.config.DiscordAlertsConfig;
@@ -11,8 +12,6 @@ import io.github.barenton.discordalerts.dispatch.RouteResolver;
 import io.github.barenton.discordalerts.dispatch.WebhookHttpClient;
 import io.github.barenton.discordalerts.format.DiscordEmbedFormatter;
 import java.io.IOException;
-import java.net.http.HttpClient;
-import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
@@ -47,7 +46,7 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
     ) {
         this.logger = logger;
         this.configLoader = configLoader;
-        this.stateRef = new AtomicReference<>(new DiscordAlertsRuntimeState(INITIAL_CONFIG, buildHttpClient(INITIAL_CONFIG)));
+        this.stateRef = new AtomicReference<>(new DiscordAlertsRuntimeState(INITIAL_CONFIG));
         this.dispatcher = new AlertDispatcher(
             logger,
             stateRef,
@@ -80,19 +79,31 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
         }
     }
 
+    public DiscordAlertsReloadResult validate() {
+        try {
+            configLoader.readExisting();
+            return new DiscordAlertsReloadResult(true, List.of("Configuration is valid. Active settings are unchanged."));
+        } catch (ConfigValidationException exception) {
+            return new DiscordAlertsReloadResult(false, exception.errors());
+        } catch (IOException exception) {
+            return new DiscordAlertsReloadResult(false, List.of("Cannot read " + configLoader.configPath()));
+        }
+    }
+
     public DiscordAlertsReloadResult reload() {
         try {
             DiscordAlertsConfig newConfig = configLoader.load();
             if (newConfig.workerThreads() > 1) {
-                logger.warn("`worker_threads` is set to {}, but Discord Alerts uses one worker thread.", newConfig.workerThreads());
+                logger.warn("`worker_threads` is set to {}, but is deprecated and ignored. Delivery uses one worker.", newConfig.workerThreads());
             }
 
-            stateRef.set(new DiscordAlertsRuntimeState(newConfig, buildHttpClient(newConfig)));
+            DiscordAlertsRuntimeState next = new DiscordAlertsRuntimeState(newConfig);
+            stateRef.set(next);
             configError = null;
             logger.debug(
                 "Applied Discord Alerts config reload (enabled={}, deliveryTargets={}, webhooks={}, routes={}).",
                 newConfig.enabled(),
-                newConfig.hasDeliveryTargets(),
+                next.enabled(),
                 newConfig.webhooks().size(),
                 newConfig.routes().size()
             );
@@ -102,10 +113,9 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
                 List.of(
                     "Loaded " + newConfig.webhooks().size() + " webhooks.",
                     "Loaded " + newConfig.routes().size() + " routes.",
-                    "Sending is " + (newConfig.enabled() ? "enabled." : "disabled."),
-                    newConfig.hasDeliveryTargets()
-                        ? "At least one delivery route is configured."
-                        : "No delivery routes are configured; alerts without a resolved webhook will be ignored."
+                    !newConfig.enabled() ? "Sending is disabled."
+                        : next.enabled() ? "Sending is enabled."
+                        : "Sending is enabled, but no routes select a webhook."
                 )
             );
         } catch (ConfigValidationException exception) {
@@ -124,15 +134,17 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
     }
 
     public DiscordAlertsStatus status() {
-        DiscordAlertsConfig config = stateRef.get().config();
+        DiscordAlertsRuntimeState state = stateRef.get();
+        DiscordAlertsConfig config = state.config();
         return new DiscordAlertsStatus(
-            config.hasDeliveryTargets(),
+            state.enabled(),
             dispatcher.acceptingAlerts(),
             config.webhooks().size(),
             config.routes().size(),
             dispatcher.queueDepth(),
             config.queueCapacity(),
             dispatcher.droppedCount(),
+            dispatcher.metrics(),
             dispatcher.lastDeliveryError(),
             configError,
             configLoader.configPath()
@@ -156,13 +168,12 @@ public final class DiscordAlertsRuntime implements DiscordAlertsService {
     }
 
     @Override
-    public boolean isEnabled() {
-        return dispatcher.isEnabled();
+    public AlertSubmissionResult trySend(Alert alert) {
+        return dispatcher.trySend(alert);
     }
 
-    private HttpClient buildHttpClient(DiscordAlertsConfig config) {
-        return HttpClient.newBuilder()
-            .connectTimeout(Duration.ofMillis(config.connectTimeoutMs()))
-            .build();
+    @Override
+    public boolean isEnabled() {
+        return dispatcher.isEnabled();
     }
 }

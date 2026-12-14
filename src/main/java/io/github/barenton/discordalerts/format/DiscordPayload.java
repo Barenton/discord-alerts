@@ -1,6 +1,7 @@
 package io.github.barenton.discordalerts.format;
 
-import io.github.barenton.discordalerts.util.JsonUtil;
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,6 +15,8 @@ public record DiscordPayload(
     boolean allowedMentions,
     List<DiscordEmbed> embeds
 ) {
+    private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
+
     public DiscordPayload {
         embeds = embeds == null ? List.of() : List.copyOf(embeds);
     }
@@ -39,7 +42,7 @@ public record DiscordPayload(
 
         root.put("allowed_mentions", allowedMentions ? Map.of("parse", List.of("users", "roles", "everyone")) : Map.of("parse", List.of()));
         root.put("embeds", embeds.stream().map(DiscordEmbed::toMap).toList());
-        return JsonUtil.toJson(root);
+        return JSON.toJson(root);
     }
 
     public record DiscordEmbed(
