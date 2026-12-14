@@ -47,7 +47,7 @@ Push a matching tag to publish that component to GitHub Packages and attach its 
 | Example tag | Maven coordinate |
 | --- | --- |
 | `api-v1.1.0` | `io.github.barenton:discord-alerts-api:1.1.0` |
-| `v1.1.0+mc26.4` | `io.github.barenton:discord-alerts:1.1.0+mc26.4` |
+| `v0.1.0+mc26.4` | `io.github.barenton:discord-alerts:0.1.0+mc26.4` |
 
 After publication, authorized consumers can replace `mavenLocal()` with the following repository. Set the two environment variables outside the checkout.
 

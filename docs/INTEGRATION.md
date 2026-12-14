@@ -18,7 +18,7 @@ For published versions, see the [GitHub Packages configuration](DEVELOPMENT.md#p
 
 ## Required dependency
 
-Declare `"discord-alerts": ">=1.1.0"` under `depends` in your server mod’s `fabric.mod.json`. You can then call the [example sender](../README.md#sending-an-alert-from-a-mod) directly.
+Declare `"discord-alerts": ">=0.1.0"` under `depends` in your server mod’s `fabric.mod.json`. You can then call the [example sender](../README.md#sending-an-alert-from-a-mod) directly.
 
 ## Optional dependency
 

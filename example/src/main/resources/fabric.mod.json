@@ -5,5 +5,5 @@
   "environment": "server",
   "entrypoints": { "server": ["example.ExampleMod"] },
   "depends": { "fabric-api": "*" },
-  "breaks": { "discord-alerts": "<1.1.0" }
+  "breaks": { "discord-alerts": "<0.1.0" }
 }
