@@ -1,80 +1,71 @@
 # Discord Alerts
 
-Discord Alerts sends events from Fabric server mods to Discord webhooks. Each mod supplies an event name such as `alias.created`. Server admins choose which names go to which channels in `config/discord-alerts.toml`.
+Discord Alerts sends events from Fabric mods to Discord webhooks. Mods supply the event name and details. Server admins decide which events go to which channel.
 
-The server needs Minecraft 1.21.11, Java 21, Fabric Loader and Fabric API. Webhook requests run on a background thread. Routes inherit settings from their parent namespaces and from `[defaults]`. Mentions are disabled by default.
+For example, you can send every `economy` event to a staff channel and give `economy.tax.updated` its own title and color. The economy mod never needs the webhook URL.
 
-## Server Setup
+## Server setup
 
-1. Install a Java 21 runtime.
-2. Run a Fabric server for Minecraft `1.21.11`.
-3. Put this mod jar and `fabric-api` in the server `mods/` directory.
-4. Start the server once to generate `config/discord-alerts.toml`.
-5. Edit the config, add at least one webhook, then set `enabled = true`.
-6. Use `/discordalerts reload` or restart the server.
+This build targets Minecraft 26.4 with Java 25, Fabric Loader 0.20.1 and Fabric API 0.169.3+26.4. Only the server needs Discord Alerts.
 
-## Example Config
+1. Put the Discord Alerts mod jar and Fabric API in `mods/`. Start the server once.
+2. Edit `config/discord-alerts.toml`. Replace the example URL below with your webhook URL. Keep this file private.
+3. Run `/discordalerts validate`, then `/discordalerts reload`.
+4. Run `/discordalerts test economy.tax.updated` to send a test message.
 
 ```toml
 enabled = true
-server_name = "Example SMP"
-queue_capacity = 1000
-worker_threads = 1
-connect_timeout_ms = 5000
-request_timeout_ms = 10000
-shutdown_flush_timeout_ms = 3000
+server_name = "Survival"
 
-[defaults]
-footer = "discord-alerts"
-allowed_mentions = false
-
-[webhooks.main]
+[webhooks.staff]
 url = "https://discord.com/api/webhooks/..."
 username = "Server Alerts"
 
-[routes."alias"]
-webhook = "main"
-color = 3447003
-title = "Alias Event"
+[routes.economy]
+webhook = "staff"
 
-[routes."alias.deleted"]
-mention = "<@&123456789012345678>"
-color = 15158332
+[routes."economy.tax.updated"]
+title = "Tax rate changed"
+color = 3447003
 ```
 
-Routing uses longest-prefix matching. An alert for `alias.deleted.user` matches `alias.deleted` before `alias`.
+The tax route inherits the staff webhook from `economy`. Quote names that contain dots so TOML treats the whole name as one key. Without a matching route or a `defaults.webhook`, Discord Alerts skips the event.
 
-`defaults.webhook` is optional. If you leave it unset, only routes that resolve to an explicit webhook will deliver. That lets you emit broad namespaces in code while only posting selected ones to Discord.
+## Admin commands
 
-## In-Game Commands
+| Command | Effect |
+| --- | --- |
+| `/discordalerts validate` | Check the file on disk without applying it. |
+| `/discordalerts reload` | Apply the file. A failed reload keeps the previous settings. |
+| `/discordalerts route <namespace>` | Show the active route, webhook name and inherited settings without posting. |
+| `/discordalerts test <namespace>` | Queue a test message using the active route. |
+| `/discordalerts status` | Show queue depth, delivery counts, retries, drops and recent errors. |
 
-- `/discordalerts status` shows runtime health, queue depth, dropped alerts, config status, and the last delivery error.
-- `/discordalerts reload` reloads `config/discord-alerts.toml` atomically.
-- `/discordalerts test <namespace>` queues a synthetic alert for that namespace.
+## Sending an alert from a mod
 
-## API Example
-
-Other mods should use the public facade at `io.github.barenton.discordalerts.api.DiscordAlerts`.
+Use your mod ID as the prefix. This example sends `economy.tax.updated` through the route above.
 
 ```java
 import io.github.barenton.discordalerts.api.Alert;
-import io.github.barenton.discordalerts.api.AlertSeverity;
+import io.github.barenton.discordalerts.api.AlertSource;
 import io.github.barenton.discordalerts.api.DiscordAlerts;
 
-DiscordAlerts.get().send(
-    Alert.builder("alias.created")
-        .title("Alias Created")
-        .message("A new alias was registered.")
-        .severity(AlertSeverity.INFO)
-        .actor("Console")
-        .subject("spawn")
-        .field("Owner", "Barenton")
-        .build()
-);
+final class EconomyAlerts {
+    private static final AlertSource ALERTS = DiscordAlerts.source("economy");
+
+    static void taxUpdated(String rate) {
+        ALERTS.send(Alert.builder("tax.updated")
+            .field("New rate", rate)
+            .build());
+    }
+}
 ```
 
-Call the API only when Discord Alerts is installed. A disabled server ignores new alerts.
+Use `trySend` when you need to know whether the queue accepted an alert. Delivery runs in the background.
 
-## Building
+- [Configuration and delivery](docs/CONFIGURATION.md)
+- [Adding Discord Alerts to a mod](docs/INTEGRATION.md)
+- [Example Fabric mod](example/)
+- [Building, testing and releasing](docs/DEVELOPMENT.md)
 
-Run `./gradlew build` with JDK 21. Use `./gradlew test` for the test suite or `./gradlew runServer` for a local Fabric server.
+[MIT license](LICENSE.txt)
