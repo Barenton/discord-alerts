@@ -1,5 +1,5 @@
 plugins {
-    id 'fabric-loom' version '1.15.5'
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
     id 'maven-publish'
 }
 
@@ -27,10 +27,9 @@ dependencies {
 
     // To change the versions see the gradle.properties file
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
-    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     implementation "org.tomlj:tomlj:${tomljVersion}"
     include "org.tomlj:tomlj:${tomljVersion}"
 
@@ -52,7 +51,7 @@ processResources {
     }
 }
 
-def targetJavaVersion = 21
+def targetJavaVersion = 25
 tasks.withType(JavaCompile).configureEach {
     // ensure that the encoding is set to UTF-8, no matter what the system default is
     // this fixes some edge cases with special characters not displaying correctly
@@ -69,13 +68,13 @@ java {
     if (JavaVersion.current() < javaVersion) {
         toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
     }
-    // Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
-    // if it is present.
+    // Loom will attach sourcesJar to the "build" task if it is present.
     // If you remove this line, sources will not be generated.
     withSourcesJar()
 }
 
 test {
+    workingDir = layout.buildDirectory.get().asFile
     useJUnitPlatform()
 }
 
@@ -85,20 +84,81 @@ jar {
     }
 }
 
-// configure the maven publication
+def apiPattern = 'io/github/barenton/discordalerts/api/**'
+
+tasks.register('apiJar', Jar) {
+    archiveBaseName = 'discord-alerts-api'
+    archiveVersion = project.api_version
+    from(sourceSets.main.output) { include apiPattern }
+    from 'LICENSE.txt'
+}
+
+tasks.register('apiSources', Jar) {
+    archiveBaseName = 'discord-alerts-api'
+    archiveVersion = project.api_version
+    archiveClassifier = 'sources'
+    from(sourceSets.main.allJava) { include apiPattern }
+}
+
+tasks.register('apiDocs', Javadoc) {
+    title = "Discord Alerts API ${project.api_version}"
+    destinationDir = layout.buildDirectory.dir('docs/api').get().asFile
+    source = sourceSets.main.allJava.matching { include apiPattern }
+    classpath = files()
+    options.addBooleanOption("notimestamp", true)
+    options.addBooleanOption('Xdoclint:all,-missing', true)
+    options.encoding = 'UTF-8'
+}
+
+tasks.register('apiJavadoc', Jar) {
+    archiveBaseName = 'discord-alerts-api'
+    archiveVersion = project.api_version
+    archiveClassifier = 'javadoc'
+    from tasks.named('apiDocs')
+}
+
+tasks.register('checkApi', Exec) {
+    dependsOn 'apiJar'
+    commandLine 'python3', 'scripts/check_api.py', tasks.apiJar.archiveFile.get().asFile
+}
+
+check.dependsOn 'checkApi'
+assemble.dependsOn 'apiJar', 'apiSources', 'apiJavadoc'
+
 publishing {
     publications {
-        create("mavenJava", MavenPublication) {
+        mod(MavenPublication) {
             artifactId = archivesBaseName
-            from components.java
+            artifact tasks.jar
+            artifact tasks.sourcesJar
+        }
+        api(MavenPublication) {
+            artifactId = 'discord-alerts-api'
+            version = project.api_version
+            artifact tasks.apiJar
+            artifact tasks.apiSources
+            artifact tasks.apiJavadoc
         }
     }
-
-    // See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
     repositories {
-        // Add repositories to publish to here.
-        // Notice: This block does NOT have the same function as the block in the top level.
-        // The repositories here will be used for publishing your artifact, not for
-        // retrieving dependencies.
+        maven {
+            name = 'localBuild'
+            url = layout.buildDirectory.dir('repository')
+        }
+        if (System.getenv('GITHUB_PACKAGES_TOKEN')) {
+            maven {
+                name = 'github'
+                url = uri("https://maven.pkg.github.com/${System.getenv('GITHUB_REPOSITORY').toLowerCase(Locale.ROOT)}")
+                credentials {
+                    username = System.getenv('GITHUB_ACTOR')
+                    password = System.getenv('GITHUB_PACKAGES_TOKEN')
+                }
+            }
+        }
     }
+}
+
+tasks.withType(AbstractArchiveTask).configureEach {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
 }

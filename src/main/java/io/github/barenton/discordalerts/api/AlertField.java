@@ -2,6 +2,7 @@ package io.github.barenton.discordalerts.api;
 
 import java.util.Objects;
 
+/** A nonblank name and value displayed in an embed. */
 public record AlertField(String name, String value) {
     public AlertField {
         name = Objects.requireNonNull(name, "name").trim();

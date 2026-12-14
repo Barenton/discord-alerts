@@ -1,0 +1,13 @@
+pluginManagement {
+    def versions = new Properties()
+    file('../gradle.properties').withInputStream { versions.load(it) }
+    gradle.ext.versions = versions
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        gradlePluginPortal()
+    }
+    plugins {
+        id 'net.fabricmc.fabric-loom' version versions.loom_version
+    }
+}
+rootProject.name = 'alerts-example'

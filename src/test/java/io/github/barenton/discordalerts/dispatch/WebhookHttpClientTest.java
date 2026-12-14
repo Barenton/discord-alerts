@@ -16,7 +16,6 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -29,61 +28,57 @@ import javax.net.ssl.SSLParameters;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 import org.junit.jupiter.api.Test;
-import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WebhookHttpClientTest {
-    private static final org.slf4j.Logger TEST_LOGGER = LoggerFactory.getLogger("discord-alerts-test");
+    private final WebhookHttpClient client = new WebhookHttpClient();
 
     @Test
-    void retriesRateLimitedResponsesUsingRetryAfter() {
-        ScriptedHttpClient httpClient = new ScriptedHttpClient(
-            new ResponseStep(429, Map.of("Retry-After", List.of("0.25")), "{\"retry_after\":0.25}"),
-            new ResponseStep(204, Map.of(), "")
+    void excessiveCooldownFailsWithoutSleepingOrEchoingResponse() {
+        ScriptedHttpClient http = new ScriptedHttpClient(
+            new ResponseStep(429, Map.of("Retry-After", List.of("86400")), "private token")
         );
-        List<Long> delays = new ArrayList<>();
-        WebhookHttpClient webhookHttpClient = new WebhookHttpClient(delays::add);
-
-        WebhookDelivery delivery = webhookHttpClient.deliver(httpClient, config(), webhook(), payload(), TEST_LOGGER);
-
-        assertTrue(delivery.success());
-        assertEquals(2, httpClient.requestCount());
-        assertEquals(List.of(250L), delays);
+        WebhookDelivery result = client.deliver(http, config(), webhook(), payload(), 1);
+        assertFalse(result.success());
+        assertFalse(result.summary().contains("private"));
+        assertFalse(result.shouldRetry(1));
+        assertEquals(86_400_000L, result.delayMs());
+        assertEquals(1, http.requestCount());
     }
 
     @Test
-    void retriesTransientIoAndServerFailuresWithBoundedBackoff() {
-        ScriptedHttpClient httpClient = new ScriptedHttpClient(
-            new IOException("boom"),
-            new ResponseStep(502, Map.of(), "bad gateway"),
+    void rateLimitUsesHeaderBeforeBodyAndStopsAfterThreeAttempts() {
+        ScriptedHttpClient http = new ScriptedHttpClient(
+            new ResponseStep(429, Map.of("Retry-After", List.of("0.25")), "{\"retry_after\":1}")
+        );
+        WebhookDelivery result = client.deliver(http, config(), webhook(), payload(), 1);
+        assertEquals(250L, result.delayMs());
+        assertTrue(result.shouldRetry(1));
+        assertFalse(result.shouldRetry(3));
+    }
+
+    @Test
+    void transientIoAndServerFailuresUseBoundedBackoff() {
+        ScriptedHttpClient http = new ScriptedHttpClient(
+            new IOException("private token"), new ResponseStep(502, Map.of(), "bad gateway"),
             new ResponseStep(204, Map.of(), "")
         );
-        List<Long> delays = new ArrayList<>();
-        WebhookHttpClient webhookHttpClient = new WebhookHttpClient(delays::add);
-
-        WebhookDelivery delivery = webhookHttpClient.deliver(httpClient, config(), webhook(), payload(), TEST_LOGGER);
-
-        assertTrue(delivery.success());
-        assertEquals(3, httpClient.requestCount());
-        assertEquals(List.of(1_000L, 2_000L), delays);
+        var first = client.deliver(http, config(), webhook(), payload(), 1);
+        assertFalse(first.summary().contains("private"));
+        assertEquals(1000, first.delayMs());
+        assertEquals(2000, client.deliver(http, config(), webhook(), payload(), 2).delayMs());
+        assertTrue(client.deliver(http, config(), webhook(), payload(), 3).success());
     }
 
     @Test
     void doesNotRetryClientErrors() {
-        ScriptedHttpClient httpClient = new ScriptedHttpClient(
-            new ResponseStep(400, Map.of(), "bad request")
-        );
-        List<Long> delays = new ArrayList<>();
-        WebhookHttpClient webhookHttpClient = new WebhookHttpClient(delays::add);
-
-        WebhookDelivery delivery = webhookHttpClient.deliver(httpClient, config(), webhook(), payload(), TEST_LOGGER);
-
-        assertFalse(delivery.success());
-        assertEquals(1, httpClient.requestCount());
-        assertTrue(delays.isEmpty());
+        ScriptedHttpClient http = new ScriptedHttpClient(new ResponseStep(400, Map.of(), "bad request"));
+        var result = client.deliver(http, config(), webhook(), payload(), 1);
+        assertFalse(result.success());
+        assertFalse(result.shouldRetry(1));
     }
 
     private static DiscordAlertsConfig config() {

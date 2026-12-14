@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+/** Mutable builder for a single producer. Each build snapshots the fields. */
 public final class AlertBuilder {
     private final String namespace;
     private final List<AlertField> fields = new ArrayList<>();

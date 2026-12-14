@@ -1,22 +1,24 @@
 package io.github.barenton.discordalerts.dispatch;
 
 import io.github.barenton.discordalerts.DiscordAlertsRuntimeState;
+import io.github.barenton.discordalerts.DiscordAlertsStatus.Metrics;
 import io.github.barenton.discordalerts.api.Alert;
-import io.github.barenton.discordalerts.config.DiscordAlertsConfig;
+import io.github.barenton.discordalerts.api.AlertSubmissionResult;
 import io.github.barenton.discordalerts.format.DiscordEmbedFormatter;
 import io.github.barenton.discordalerts.format.DiscordPayload;
+import java.net.http.HttpClient;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 
 public final class AlertDispatcher {
     private static final long LOG_RATE_LIMIT_MS = 60_000L;
-    private static final long QUEUE_POLL_TIMEOUT_MS = 500L;
     private static final long INTERRUPT_JOIN_TIMEOUT_MS = 250L;
     private static final String NO_DELIVERY_ERROR = "none";
     private static final String WORKER_THREAD_NAME = "discord-alerts-dispatcher";
@@ -27,16 +29,31 @@ public final class AlertDispatcher {
     private final RouteResolver routeResolver;
     private final DiscordEmbedFormatter formatter;
     private final WebhookHttpClient webhookHttpClient;
-    private final LinkedBlockingQueue<Alert> queue = new LinkedBlockingQueue<>();
-    private final AtomicBoolean accepting = new AtomicBoolean(true);
-    private final AtomicBoolean started = new AtomicBoolean(false);
-    private final AtomicInteger queuedCount = new AtomicInteger();
+
+    private record Pending(Alert alert, RouteResolution resolution, DiscordAlertsRuntimeState state,
+                           String destination, int attempt) {
+        Pending retry() {
+            return new Pending(alert, resolution, state, destination, attempt + 1);
+        }
+    }
+
+    // Guard admission, draining and cancellation with the same lock. Never hold it during HTTP.
+    private final ArrayDeque<Pending> queue = new ArrayDeque<>();
+    private volatile boolean accepting = true;
+    private boolean inFlight;
+    private boolean cancelled;
+    private final Map<String, Long> cooldowns = new HashMap<>();
+    private volatile Metrics metrics = new Metrics(0, 0, 0, null);
+    private Thread workerThread;
+
+    // Only the worker creates, replaces or closes the client.
+    private HttpClient client;
+    private int connectTimeoutMs;
+
     private final AtomicLong droppedCount = new AtomicLong();
     private final AtomicLong lastOverflowLogTime = new AtomicLong();
     private final AtomicLong lastDeliveryLogTime = new AtomicLong();
     private final AtomicReference<String> lastDeliveryError = new AtomicReference<>(NO_DELIVERY_ERROR);
-
-    private volatile Thread workerThread;
 
     public AlertDispatcher(
         Logger logger,
@@ -52,53 +69,61 @@ public final class AlertDispatcher {
         this.webhookHttpClient = Objects.requireNonNull(webhookHttpClient, "webhookHttpClient");
     }
 
-    public void start() {
-        if (!started.compareAndSet(false, true)) {
-            return;
+    public synchronized void start() {
+        if (workerThread == null && accepting) {
+            workerThread = Thread.ofPlatform().name(WORKER_THREAD_NAME).daemon().start(this::runLoop);
         }
-
-        workerThread = Thread.ofPlatform()
-            .name(WORKER_THREAD_NAME)
-            .start(new AlertQueueWorker(this));
     }
 
     public void send(Alert alert) {
+        trySend(alert);
+    }
+
+    public AlertSubmissionResult trySend(Alert alert) {
         Objects.requireNonNull(alert, "alert");
-
-        DiscordAlertsConfig config = stateRef.get().config();
-        if (!accepting.get() || !config.hasDeliveryTargets()) {
-            return;
+        if (!accepting) {
+            return AlertSubmissionResult.SHUTTING_DOWN;
         }
-
-        if (!reserveQueueSlot(config.queueCapacity())) {
+        DiscordAlertsRuntimeState state = stateRef.get();
+        if (!state.config().enabled()) {
+            return AlertSubmissionResult.DISABLED;
+        }
+        RouteResolution resolution = routeResolver.resolve(state.config(), alert.namespace());
+        if (resolution.webhook() == null) {
+            return AlertSubmissionResult.NO_ROUTE;
+        }
+        synchronized (this) {
+            if (!accepting) {
+                return AlertSubmissionResult.SHUTTING_DOWN;
+            }
+            if (queueDepth() < state.config().queueCapacity()) {
+                String url = resolution.webhook().url();
+                int query = url.indexOf('?');
+                String destination = query < 0 ? url : url.substring(0, query);
+                queue.addLast(new Pending(alert, resolution, state, destination, 1));
+                notifyAll();
+                return AlertSubmissionResult.ACCEPTED;
+            }
             droppedCount.incrementAndGet();
-            logRateLimited(lastOverflowLogTime, QUEUE_OVERFLOW_MESSAGE, null);
-            return;
         }
-
-        if (!accepting.get()) {
-            releaseQueueSlot();
-            return;
-        }
-
-        if (!queue.offer(alert)) {
-            releaseQueueSlot();
-            droppedCount.incrementAndGet();
-            logRateLimited(lastOverflowLogTime, QUEUE_OVERFLOW_MESSAGE, null);
-        }
+        logRateLimited(lastOverflowLogTime, QUEUE_OVERFLOW_MESSAGE);
+        return AlertSubmissionResult.QUEUE_FULL;
     }
 
     public boolean isEnabled() {
-        DiscordAlertsConfig config = stateRef.get().config();
-        return accepting.get() && config.hasDeliveryTargets();
+        return accepting && stateRef.get().enabled();
     }
 
     public boolean acceptingAlerts() {
-        return accepting.get();
+        return accepting;
     }
 
-    public int queueDepth() {
-        return queuedCount.get();
+    public synchronized int queueDepth() {
+        return queue.size() + (inFlight ? 1 : 0);
+    }
+
+    public Metrics metrics() {
+        return metrics;
     }
 
     public long droppedCount() {
@@ -114,117 +139,150 @@ public final class AlertDispatcher {
     }
 
     public void shutdown(long flushTimeoutMs) {
-        accepting.set(false);
-        Thread worker = workerThread;
+        Thread worker;
+        synchronized (this) {
+            accepting = false;
+            worker = workerThread;
+            if (flushTimeoutMs <= 0 || worker == null) {
+                discardQueued();
+            }
+            notifyAll();
+        }
         if (worker == null) {
             return;
         }
-
         try {
-            worker.join(Math.max(flushTimeoutMs, 0L));
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            return;
-        }
-
-        if (worker.isAlive()) {
-            worker.interrupt();
-            try {
-                worker.join(INTERRUPT_JOIN_TIMEOUT_MS);
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                return;
+            if (flushTimeoutMs > 0) {
+                worker.join(flushTimeoutMs);
             }
-        }
-
-        if (worker.isAlive()) {
-            logger.warn("Discord alerts dispatcher did not flush within {} ms; {} alert(s) remain queued.", flushTimeoutMs, queuedCount.get());
+            if (worker.isAlive()) {
+                discardQueued();
+                worker.interrupt();
+                worker.join(INTERRUPT_JOIN_TIMEOUT_MS);
+                if (worker.isAlive()) {
+                    logger.warn("Discord alerts worker is still stopping after the flush deadline.");
+                }
+            }
+        } catch (InterruptedException exception) {
+            discardQueued();
+            worker.interrupt();
+            Thread.currentThread().interrupt();
         }
     }
 
-    void runLoop() {
-        while (accepting.get() || queuedCount.get() > 0 || !queue.isEmpty()) {
-            try {
-                Alert alert = queue.poll(QUEUE_POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                if (alert == null) {
-                    continue;
-                }
+    private synchronized void discardQueued() {
+        cancelled = true;
+        droppedCount.addAndGet(queue.size());
+        queue.clear();
+    }
 
-                try {
-                    processAlert(alert);
-                } finally {
-                    queuedCount.decrementAndGet();
+    private synchronized Pending next() throws InterruptedException {
+        while (accepting || !queue.isEmpty()) {
+            long now = System.nanoTime();
+            cooldowns.values().removeIf(deadline -> deadline - now <= 0);
+            long waitNanos = Long.MAX_VALUE;
+            var iterator = queue.iterator();
+            while (iterator.hasNext()) {
+                Pending pending = iterator.next();
+                Long deadline = cooldowns.get(pending.destination());
+                if (deadline == null || deadline - now > TimeUnit.MILLISECONDS.toNanos(RetryPolicy.MAX_WAIT_MS)) {
+                    iterator.remove();
+                    inFlight = true;
+                    return pending;
                 }
-            } catch (RuntimeException exception) {
-                String summary = "Unexpected dispatcher failure: " + exception.getMessage();
-                lastDeliveryError.set(summary);
-                logRateLimited(lastDeliveryLogTime, summary, exception);
-            } catch (InterruptedException exception) {
-                if (!accepting.get() && queue.isEmpty()) {
-                    Thread.currentThread().interrupt();
+                waitNanos = Math.min(waitNanos, deadline - now);
+            }
+            if (queue.isEmpty()) {
+                wait();
+            } else {
+                TimeUnit.NANOSECONDS.timedWait(this, waitNanos);
+            }
+        }
+        return null;
+    }
+
+    private void runLoop() {
+        try {
+            Pending pending;
+            while ((pending = next()) != null) {
+                try {
+                    processAlert(pending);
+                } catch (RuntimeException exception) {
+                    String summary = "Unexpected dispatcher failure (" + exception.getClass().getSimpleName() + ")";
+                    fail(summary);
+                } finally {
+                    synchronized (this) {
+                        inFlight = false;
+                    }
+                }
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (client != null) {
+                client.shutdownNow();
+            }
+        }
+    }
+
+    private void processAlert(Pending pending) {
+        // Long rate limits fail fast. Do not send the next alert early to the same endpoint.
+        if (cooldowns.containsKey(pending.destination())) {
+            fail("Discord webhook is still rate limited (HTTP 429).");
+            return;
+        }
+        Alert alert = pending.alert();
+        RouteResolution resolution = pending.resolution();
+        var config = pending.state().config();
+        if (client == null || connectTimeoutMs != config.connectTimeoutMs()) {
+            if (client != null) {
+                client.shutdown();
+            }
+            client = pending.state().clientFactory().get();
+            connectTimeoutMs = config.connectTimeoutMs();
+        }
+        DiscordPayload payload = formatter.format(alert, resolution, config);
+        if (!payload.isValid()) {
+            fail("Formatted Discord payload was empty for namespace `" + alert.namespace() + "`.");
+            return;
+        }
+
+        if (pending.attempt() > 1) {
+            metrics = new Metrics(metrics.delivered(), metrics.failed(), metrics.retries() + 1, metrics.lastSuccess());
+        }
+        WebhookDelivery delivery = webhookHttpClient.deliver(client, config, resolution.webhook(), payload, pending.attempt());
+        if (delivery.success()) {
+            metrics = new Metrics(metrics.delivered() + 1, metrics.failed(), metrics.retries(), Instant.now());
+            lastDeliveryError.set(NO_DELIVERY_ERROR);
+            return;
+        }
+        if (delivery.delayMs() > 0) {
+            cooldowns.put(pending.destination(), System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delivery.delayMs()));
+        }
+        if (delivery.shouldRetry(pending.attempt())) {
+            synchronized (this) {
+                if (!cancelled) {
+                    // Keep the retry ahead of later alerts for this destination without consuming a second slot.
+                    queue.addFirst(pending.retry());
+                    inFlight = false;
                     return;
                 }
             }
         }
+        fail(delivery.summary());
     }
 
-    private void processAlert(Alert alert) {
-        DiscordAlertsRuntimeState state = stateRef.get();
-        DiscordAlertsConfig config = state.config();
-        if (!config.hasDeliveryTargets()) {
-            return;
-        }
-
-        RouteResolution resolution = routeResolver.resolve(config, alert.namespace());
-        if (resolution.webhook() == null) {
-            return;
-        }
-
-        DiscordPayload payload = formatter.format(alert, resolution, config);
-        if (!payload.isValid()) {
-            lastDeliveryError.set("Formatted Discord payload was empty for namespace `" + alert.namespace() + "`.");
-            return;
-        }
-
-        WebhookDelivery delivery = webhookHttpClient.deliver(state.httpClient(), config, resolution.webhook(), payload, logger);
-        if (!delivery.success()) {
-            lastDeliveryError.set(delivery.summary());
-            logRateLimited(lastDeliveryLogTime, "Discord webhook delivery failed: " + delivery.summary(), null);
-            return;
-        }
-
-        lastDeliveryError.set(NO_DELIVERY_ERROR);
+    private void fail(String summary) {
+        metrics = new Metrics(metrics.delivered(), metrics.failed() + 1, metrics.retries(), metrics.lastSuccess());
+        lastDeliveryError.set(summary);
+        logRateLimited(lastDeliveryLogTime, summary);
     }
 
-    private boolean reserveQueueSlot(int queueCapacity) {
-        // The queue itself remains unbounded so reloads can swap config atomically without rebuilding queue state.
-        while (true) {
-            int current = queuedCount.get();
-            if (current >= queueCapacity) {
-                return false;
-            }
-            if (queuedCount.compareAndSet(current, current + 1)) {
-                return true;
-            }
-        }
-    }
-
-    private void releaseQueueSlot() {
-        queuedCount.decrementAndGet();
-    }
-
-    private void logRateLimited(AtomicLong lastLoggedAt, String message, Throwable throwable) {
+    private void logRateLimited(AtomicLong lastLoggedAt, String message) {
         long now = System.currentTimeMillis();
         long previous = lastLoggedAt.get();
-        if (now - previous < LOG_RATE_LIMIT_MS) {
-            return;
-        }
-        if (lastLoggedAt.compareAndSet(previous, now)) {
-            if (throwable == null) {
-                logger.warn(message);
-            } else {
-                logger.warn(message, throwable);
-            }
+        if (now - previous >= LOG_RATE_LIMIT_MS && lastLoggedAt.compareAndSet(previous, now)) {
+            logger.warn(message);
         }
     }
 }

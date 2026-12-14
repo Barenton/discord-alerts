@@ -127,10 +127,11 @@ public final class DiscordEmbedFormatter {
         if (maxLength <= 0) {
             return null;
         }
-        if (maxLength <= 3) {
-            return value.substring(0, maxLength);
+        int end = maxLength <= 3 ? maxLength : maxLength - 3;
+        if (Character.isHighSurrogate(value.charAt(end - 1))) {
+            end--;
         }
-        return value.substring(0, maxLength - 3) + "...";
+        return value.substring(0, end) + (maxLength <= 3 ? "" : "...");
     }
 
     private String firstNonBlank(String... values) {
