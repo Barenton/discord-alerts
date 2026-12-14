@@ -1,0 +1,32 @@
+plugins {
+    id 'net.fabricmc.fabric-loom'
+}
+
+def versions = gradle.ext.versions
+version = '1.0.0'
+
+repositories {
+    exclusiveContent {
+        forRepository { maven { url = uri('../build/repository') } }
+        filter { includeGroup 'io.github.barenton' }
+    }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${versions.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${versions.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${versions.fabric_version}"
+    compileOnly "io.github.barenton:discord-alerts-api:${versions.api_version}"
+    if (project.hasProperty('withAlerts')) {
+        runtimeOnly "io.github.barenton:discord-alerts:${versions.mod_version}+mc${versions.minecraft_version}"
+    }
+}
+
+loom {
+    runs {
+        server {
+            runDir = project.findProperty('smokeDir') ?: 'run'
+        }
+    }
+}
